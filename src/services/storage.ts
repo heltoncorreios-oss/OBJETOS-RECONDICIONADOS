@@ -1,11 +1,30 @@
 import { ObjetoRecord, UnitSettings } from '../types';
-import { db } from './firebase';
-import { collection, doc, getDocs, setDoc, deleteDoc, getDoc } from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from './firebase';
+import {
+  collection,
+  doc,
+  getDocs,
+  setDoc,
+  deleteDoc,
+  getDoc,
+  query,
+  where,
+  limit,
+  onSnapshot,
+  writeBatch,
+  Unsubscribe,
+} from 'firebase/firestore';
 
 const STORAGE_KEY_RECORDS = 'cdd_saomanuel_objetos_v3';
 const STORAGE_KEY_SETTINGS = 'cdd_saomanuel_settings_v3';
+const STORAGE_KEY_UNITS_CACHE = 'cdd_units_directory_cache_v1';
+const STORAGE_KEY_DEFAULT_SEEDED = 'cdd_saomanuel_seeded_v1';
+const UNITS_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutos
+const FIRESTORE_BATCH_LIMIT = 450;
 
 const memoryStorage = new Map<string, string>();
+let memoryUnitsCache: { timestamp: number; units: UnitSettings[] } | null = null;
+const initializedUnitsInCloud = new Set<string>();
 
 export const safeStorage = {
   getItem(key: string): string | null {
@@ -31,7 +50,7 @@ export const safeStorage = {
       }
     } catch (_) {}
     memoryStorage.delete(key);
-  }
+  },
 };
 
 export const DEFAULT_SETTINGS: UnitSettings = {
@@ -189,8 +208,127 @@ export const INITIAL_SAMPLE_RECORDS: ObjetoRecord[] = [
 ];
 
 // ==========================================
-// FUNÇÕES DE PERSISTÊNCIA COM FIREBASE FIRESTORE
+// HELPERS DE ERRO E LOTE FIREBASE FIRESTORE
 // ==========================================
+
+function reportFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null,
+  onError?: (message: string) => void
+): void {
+  try {
+    handleFirestoreError(error, operationType, path);
+  } catch (formattedError) {
+    if (onError) {
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      if (rawMessage.toLowerCase().includes('resource-exhausted') || rawMessage.toLowerCase().includes('quota')) {
+        onError('Limite diário de consultas do banco atingido. Os dados seguem salvos localmente.');
+      } else if (rawMessage.toLowerCase().includes('permission-denied') || rawMessage.toLowerCase().includes('insufficient permissions')) {
+        onError('Permissão negada no Firestore ao sincronizar dados.');
+      } else if (formattedError instanceof Error) {
+        onError('Falha temporária de sincronização com a nuvem. Modo offline ativo.');
+      }
+    }
+  }
+}
+
+interface BatchWriteOp {
+  type: 'set' | 'delete';
+  collectionPath: string;
+  docId: string;
+  data?: unknown;
+}
+
+async function commitBatchOperations(ops: BatchWriteOp[]): Promise<void> {
+  if (ops.length === 0) return;
+
+  for (let i = 0; i < ops.length; i += FIRESTORE_BATCH_LIMIT) {
+    const chunk = ops.slice(i, i + FIRESTORE_BATCH_LIMIT);
+    const batch = writeBatch(db);
+    for (const op of chunk) {
+      const ref = doc(db, op.collectionPath, op.docId);
+      if (op.type === 'set') {
+        batch.set(ref, op.data);
+      } else {
+        batch.delete(ref);
+      }
+    }
+    try {
+      await batch.commit();
+    } catch (err) {
+      reportFirestoreError(err, OperationType.WRITE, chunk[0]?.collectionPath || 'objetos_recondicionados');
+    }
+  }
+}
+
+// ==========================================
+// CACHE DE DIRETÓRIO DE UNIDADES (REDUZ LEITURAS)
+// ==========================================
+
+function readUnitsCache(allowExpired = false): UnitSettings[] | null {
+  const now = Date.now();
+  if (memoryUnitsCache) {
+    if (allowExpired || now - memoryUnitsCache.timestamp < UNITS_CACHE_TTL_MS) {
+      return memoryUnitsCache.units;
+    }
+  }
+
+  try {
+    const raw = safeStorage.getItem(STORAGE_KEY_UNITS_CACHE);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { timestamp?: number; units?: UnitSettings[] };
+    if (parsed && Array.isArray(parsed.units) && parsed.units.length > 0) {
+      const ts = Number(parsed.timestamp) || 0;
+      memoryUnitsCache = { timestamp: ts, units: parsed.units };
+      if (allowExpired || now - ts < UNITS_CACHE_TTL_MS) {
+        return parsed.units;
+      }
+    }
+  } catch {}
+  return null;
+}
+
+function writeUnitsCache(units: UnitSettings[]): void {
+  const payload = { timestamp: Date.now(), units };
+  memoryUnitsCache = payload;
+  try {
+    safeStorage.setItem(STORAGE_KEY_UNITS_CACHE, JSON.stringify(payload));
+  } catch {}
+}
+
+function upsertUnitInCache(unitSettings: UnitSettings): void {
+  const normalizedName = (unitSettings.nomeUnidade || '').trim().toUpperCase();
+  if (!normalizedName) return;
+
+  const existing = readUnitsCache(true) || [DEFAULT_SETTINGS];
+  const map = new Map<string, UnitSettings>();
+  existing.forEach((u) => {
+    if (u && u.nomeUnidade) {
+      map.set(u.nomeUnidade.trim().toUpperCase(), u);
+    }
+  });
+  map.set(normalizedName, { ...unitSettings, nomeUnidade: normalizedName });
+  writeUnitsCache(Array.from(map.values()));
+}
+
+function matchUnitEntry(unit: UnitSettings, cleanInput: string, docId?: string): boolean {
+  const dMcu = (unit.mcu || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+  const dSto = (unit.codigoSto || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+  const dName = (unit.nomeUnidade || '').trim().toUpperCase();
+  const dNameClean = dName.replace(/[^0-9A-Za-z]/g, '');
+  const dId = (docId || '').trim().toUpperCase();
+
+  const noZeroInput = cleanInput.replace(/^0+/, '');
+  const dMcuNoZero = dMcu.replace(/^0+/, '');
+
+  return (
+    (dMcu !== '' && (dMcu === cleanInput || (noZeroInput !== '' && dMcuNoZero === noZeroInput))) ||
+    (dSto !== '' && dSto === cleanInput) ||
+    (dName !== '' && (dName === cleanInput || dNameClean === cleanInput)) ||
+    (dId !== '' && dId === cleanInput)
+  );
+}
 
 // ==========================================
 // IDENTIFICAÇÃO E LINKS EXCLUSIVOS POR UNIDADE
@@ -295,78 +433,146 @@ export function getUnitSettingsKey(unitName: string): string {
 }
 
 export async function findUnitByMcu(mcuInput: string): Promise<UnitSettings | null> {
-  const clean = mcuInput.trim().replace(/[^0-9A-Za-z]/g, '').toUpperCase();
+  const rawInput = mcuInput.trim();
+  const rawUpper = rawInput.toUpperCase();
+  const clean = rawUpper.replace(/[^0-9A-Za-z]/g, '');
   if (!clean) return null;
 
-  // 1. Verificar se coincide com CDD São Manuel
-  const defaultMcuClean = (DEFAULT_SETTINGS.mcu || '18650972').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
-  const defaultStoClean = DEFAULT_SETTINGS.codigoSto.replace(/[^0-9A-Za-z]/g, '').toUpperCase();
-  if (clean === defaultMcuClean || clean === defaultStoClean || clean === DEFAULT_SETTINGS.nomeUnidade.toUpperCase()) {
+  // 1. Verificar se coincide com CDD São Manuel (0 leituras)
+  if (matchUnitEntry(DEFAULT_SETTINGS, clean, DEFAULT_SETTINGS.nomeUnidade)) {
     return getSettings(DEFAULT_SETTINGS.nomeUnidade);
   }
 
-  // 2. Buscar no Firestore
-  try {
-    const querySnapshot = await getDocs(collection(db, 'configuracoes'));
-    let foundFirestore: UnitSettings | null = null;
-
-    querySnapshot.forEach(d => {
-      if (foundFirestore) return;
-      const data = d.data() as UnitSettings;
-      const dMcu = (data.mcu || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
-      const dSto = (data.codigoSto || '').replace(/[^0-9A-Za-z]/g, '').toUpperCase();
-      const dName = (data.nomeUnidade || '').trim().toUpperCase();
-      if (dMcu === clean || dSto === clean || dName === clean || d.id.toUpperCase() === clean) {
-        foundFirestore = data;
-      }
-    });
-
-    if (foundFirestore) {
-      return foundFirestore;
+  // 2. Verificar cache local válido antes de consultar a nuvem (0 leituras)
+  const cachedUnits = readUnitsCache(false);
+  if (cachedUnits) {
+    const foundCached = cachedUnits.find((u) => matchUnitEntry(u, clean));
+    if (foundCached) {
+      return foundCached;
     }
-  } catch (err) {}
+  }
 
-  return null;
+  // 3. Consultas direcionadas no Firestore (1-2 leituras ao invés de varrer toda a coleção)
+  const candidates = Array.from(
+    new Set([rawInput, rawUpper, clean, clean.replace(/^0+/, '')].filter(Boolean))
+  ).slice(0, 10);
+
+  try {
+    if (rawUpper.length >= 3 && !/^\d+$/.test(rawUpper)) {
+      const directSnap = await getDoc(doc(db, 'configuracoes', rawUpper));
+      if (directSnap.exists()) {
+        const unit = directSnap.data() as UnitSettings;
+        upsertUnitInCache(unit);
+        return unit;
+      }
+    }
+
+    if (candidates.length > 0) {
+      const mcuSnap = await getDocs(
+        query(collection(db, 'configuracoes'), where('mcu', 'in', candidates), limit(1))
+      );
+      if (!mcuSnap.empty) {
+        const unit = mcuSnap.docs[0].data() as UnitSettings;
+        upsertUnitInCache(unit);
+        return unit;
+      }
+
+      const stoSnap = await getDocs(
+        query(collection(db, 'configuracoes'), where('codigoSto', 'in', candidates), limit(1))
+      );
+      if (!stoSnap.empty) {
+        const unit = stoSnap.docs[0].data() as UnitSettings;
+        upsertUnitInCache(unit);
+        return unit;
+      }
+    }
+  } catch (err) {
+    reportFirestoreError(err, OperationType.GET, 'configuracoes');
+  }
+
+  // 4. Fallback em caso de formatação diferente (ex: STO com hífen) atualizando o cache
+  const allUnits = await getAllRegisteredUnitsList(true);
+  const foundFallback = allUnits.find((u) => matchUnitEntry(u, clean));
+  return foundFallback || null;
 }
 
-export async function getAllRegisteredUnitsList(): Promise<UnitSettings[]> {
-  const unitsMap = new Map<string, UnitSettings>();
+export async function getAllRegisteredUnitsList(forceRefresh = false): Promise<UnitSettings[]> {
+  if (!forceRefresh) {
+    const cached = readUnitsCache(false);
+    if (cached && cached.length > 0) {
+      return cached;
+    }
+  }
 
-  // Unidade CDD São Manuel sempre disponível
+  const unitsMap = new Map<string, UnitSettings>();
   unitsMap.set(DEFAULT_SETTINGS.nomeUnidade, DEFAULT_SETTINGS);
 
   try {
     const querySnapshot = await getDocs(collection(db, 'configuracoes'));
-    querySnapshot.forEach(d => {
+    querySnapshot.forEach((d) => {
       const data = d.data() as UnitSettings;
       if (data && data.nomeUnidade && d.id !== 'unidade' && d.id !== 'padrao') {
         unitsMap.set(data.nomeUnidade.trim().toUpperCase(), data);
       }
     });
-  } catch (err) {}
-
-  return Array.from(unitsMap.values());
+    const list = Array.from(unitsMap.values());
+    writeUnitsCache(list);
+    return list;
+  } catch (err) {
+    reportFirestoreError(err, OperationType.LIST, 'configuracoes');
+    const staleCache = readUnitsCache(true);
+    if (staleCache && staleCache.length > 0) {
+      return staleCache;
+    }
+    return Array.from(unitsMap.values());
+  }
 }
 
 // ==========================================
 // FUNÇÕES DE PERSISTÊNCIA COM FIREBASE FIRESTORE
 // ==========================================
 
+function normalizeSettings(unit: string, rawSettings: Partial<UnitSettings>): UnitSettings {
+  const merged: UnitSettings = {
+    ...DEFAULT_SETTINGS,
+    ...rawSettings,
+    nomeUnidade: unit,
+    corTextoDigitado: rawSettings.corTextoDigitado === 'vermelho' ? 'preto' : rawSettings.corTextoDigitado || 'preto',
+  };
+  merged.numeroSequenciaInicial = Math.max(1, Number(merged.numeroSequenciaInicial) || 1);
+  return merged;
+}
+
+export function saveSettingsLocal(settings: UnitSettings): UnitSettings {
+  const unit = (settings.nomeUnidade || 'PADRAO').trim().toUpperCase();
+  const normalized = normalizeSettings(unit, settings);
+  const key = getUnitSettingsKey(unit);
+
+  try {
+    safeStorage.setItem(key, JSON.stringify(normalized));
+    if (getActiveUnitName() === unit) {
+      safeStorage.setItem('cdd_active_unit', unit);
+      if (normalized.mcu) {
+        setActiveMcu(normalized.mcu);
+      }
+      safeStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(normalized));
+    }
+  } catch (err) {}
+
+  upsertUnitInCache(normalized);
+  return normalized;
+}
+
 export function getSettings(targetUnit?: string): UnitSettings {
   const unit = (targetUnit || getActiveUnitName()).trim().toUpperCase();
   const key = getUnitSettingsKey(unit);
   try {
-    const raw = safeStorage.getItem(key) || (unit === DEFAULT_SETTINGS.nomeUnidade ? safeStorage.getItem(STORAGE_KEY_SETTINGS) : null);
+    const raw =
+      safeStorage.getItem(key) ||
+      (unit === DEFAULT_SETTINGS.nomeUnidade ? safeStorage.getItem(STORAGE_KEY_SETTINGS) : null);
     if (raw) {
       const parsed = JSON.parse(raw);
-      const merged: UnitSettings = { 
-        ...DEFAULT_SETTINGS, 
-        ...parsed, 
-        nomeUnidade: unit,
-        corTextoDigitado: parsed.corTextoDigitado === 'vermelho' ? 'preto' : (parsed.corTextoDigitado || 'preto') 
-      };
-      merged.numeroSequenciaInicial = Math.max(1, Number(merged.numeroSequenciaInicial) || 1);
-      return merged;
+      return normalizeSettings(unit, parsed);
     }
   } catch (err) {}
 
@@ -374,7 +580,6 @@ export function getSettings(targetUnit?: string): UnitSettings {
     return DEFAULT_SETTINGS;
   }
 
-  // Configurações padrão limpas para uma nova unidade com sequencial iniciando em 1
   return {
     ...DEFAULT_SETTINGS,
     nomeUnidade: unit,
@@ -390,38 +595,34 @@ export function getSettings(targetUnit?: string): UnitSettings {
   };
 }
 
-export function saveSettings(settings: UnitSettings): void {
-  const unit = (settings.nomeUnidade || 'PADRAO').trim().toUpperCase();
-  const key = getUnitSettingsKey(unit);
+export function saveSettings(settings: UnitSettings, syncToCloud = true): void {
+  const normalized = saveSettingsLocal(settings);
+  const unit = normalized.nomeUnidade;
 
-  try {
-    safeStorage.setItem(key, JSON.stringify(settings));
-    safeStorage.setItem('cdd_active_unit', unit);
-    if (settings.mcu) {
-      setActiveMcu(settings.mcu);
-    }
-    safeStorage.setItem(STORAGE_KEY_SETTINGS, JSON.stringify(settings));
-  } catch (err) {}
-
-  // Sincronizar com Firebase Firestore usando o nome da unidade como ID do documento
-  try {
-    setDoc(doc(db, 'configuracoes', unit), settings).catch(() => {});
-  } catch (e) {}
+  if (syncToCloud) {
+    try {
+      setDoc(doc(db, 'configuracoes', unit), normalized).catch((err) => {
+        reportFirestoreError(err, OperationType.WRITE, `configuracoes/${unit}`);
+      });
+    } catch (e) {}
+  }
 }
 
 export function getRawAllRecords(): ObjetoRecord[] {
   let allRecords: ObjetoRecord[] = [];
+  let hasStoredArray = false;
   try {
     const raw = safeStorage.getItem(STORAGE_KEY_RECORDS);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
         allRecords = parsed;
+        hasStoredArray = true;
       }
     }
   } catch (err) {}
 
-  if (allRecords.length === 0) {
+  if (!hasStoredArray && allRecords.length === 0 && !safeStorage.getItem(STORAGE_KEY_DEFAULT_SEEDED)) {
     allRecords = INITIAL_SAMPLE_RECORDS;
     saveAllRecords(allRecords);
   }
@@ -432,10 +633,10 @@ export function getRawAllRecords(): ObjetoRecord[] {
 export function getAllRecords(targetUnit?: string): ObjetoRecord[] {
   const allRecords = getRawAllRecords();
   const unitName = (targetUnit || getActiveUnitName()).trim().toUpperCase();
-  
+
   if (!unitName) return allRecords;
 
-  return allRecords.filter(r => {
+  return allRecords.filter((r) => {
     const recUnit = (r.unidadeConstatacao || '').trim().toUpperCase();
     return recUnit === unitName;
   });
@@ -447,15 +648,40 @@ export function saveAllRecords(records: ObjetoRecord[]): void {
   } catch (err) {}
 }
 
+export function replaceUnitRecordsInLocalCache(unitName: string, unitRecords: ObjetoRecord[]): ObjetoRecord[] {
+  const normalizedUnit = unitName.trim().toUpperCase();
+  const raw = safeStorage.getItem(STORAGE_KEY_RECORDS);
+  let existing: ObjetoRecord[] = [];
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        existing = parsed;
+      }
+    } catch {}
+  }
+
+  const otherUnits = existing.filter(
+    (r) => (r.unidadeConstatacao || '').trim().toUpperCase() !== normalizedUnit
+  );
+  const normalizedRecords = unitRecords.map((r) => ({
+    ...r,
+    unidadeConstatacao: (r.unidadeConstatacao || normalizedUnit).trim().toUpperCase(),
+  }));
+
+  saveAllRecords([...otherUnits, ...normalizedRecords]);
+  return normalizedRecords;
+}
+
 export function getRecordById(id: string): ObjetoRecord | undefined {
   const all = getRawAllRecords();
-  return all.find(r => r.id === id);
+  return all.find((r) => r.id === id);
 }
 
 export function getRecordsByMonth(ano: number, mes: number, targetUnit?: string): ObjetoRecord[] {
   const records = getAllRecords(targetUnit);
   return records
-    .filter(r => r.anoReferencia === ano && r.mesReferencia === mes && r.status !== 'cancelado')
+    .filter((r) => r.anoReferencia === ano && r.mesReferencia === mes && r.status !== 'cancelado')
     .sort((a, b) => {
       if (a.dataConstatacao !== b.dataConstatacao) {
         return a.dataConstatacao.localeCompare(b.dataConstatacao);
@@ -465,9 +691,11 @@ export function getRecordsByMonth(ano: number, mes: number, targetUnit?: string)
 }
 
 export function getNextItemNumber(dataConstatacao: string, excludeId?: string, targetUnit?: string): number {
-  const records = getAllRecords(targetUnit).filter(r => r.dataConstatacao === dataConstatacao && r.id !== excludeId && r.status !== 'cancelado');
+  const records = getAllRecords(targetUnit).filter(
+    (r) => r.dataConstatacao === dataConstatacao && r.id !== excludeId && r.status !== 'cancelado'
+  );
   if (records.length === 0) return 1;
-  const maxItem = Math.max(...records.map(r => r.itemNumero || 0));
+  const maxItem = Math.max(...records.map((r) => r.itemNumero || 0));
   return maxItem + 1;
 }
 
@@ -475,7 +703,9 @@ export function checkDuplicateTracking(codigo: string, excludeId?: string, targe
   const cleanCode = codigo.trim().toUpperCase();
   if (!cleanCode) return null;
   const records = getAllRecords(targetUnit);
-  const found = records.find(r => r.codigoRastreamento.trim().toUpperCase() === cleanCode && r.id !== excludeId && r.status !== 'cancelado');
+  const found = records.find(
+    (r) => r.codigoRastreamento.trim().toUpperCase() === cleanCode && r.id !== excludeId && r.status !== 'cancelado'
+  );
   return found || null;
 }
 
@@ -486,18 +716,20 @@ export function calculateNextTermoNumber(
   const settings = customSettings || getSettings();
   const nextSeq = Math.max(1, Number(settings.numeroSequenciaInicial) || 1);
 
-  const numeroFormatado = settings.formatoNumeroTermo === 'com_zeros' 
-    ? String(nextSeq).padStart(5, '0') 
-    : String(nextSeq);
+  const numeroFormatado =
+    settings.formatoNumeroTermo === 'com_zeros' ? String(nextSeq).padStart(5, '0') : String(nextSeq);
 
   return { numeroFormatado, sequencial: nextSeq };
 }
 
-export function allocateNextTermoNumber(dataConstatacao: string, targetUnit?: string): { numeroFormatado: string; sequencial: number } {
+export function allocateNextTermoNumber(
+  dataConstatacao: string,
+  targetUnit?: string
+): { numeroFormatado: string; sequencial: number } {
   const activeUnit = targetUnit || getActiveUnitName();
   const settings = getSettings(activeUnit);
   const { numeroFormatado, sequencial } = calculateNextTermoNumber(dataConstatacao, settings);
-  
+
   const dateObj = new Date(dataConstatacao + 'T12:00:00Z');
   const ano = isNaN(dateObj.getFullYear()) ? new Date().getFullYear() : dateObj.getFullYear();
   const mes = (isNaN(dateObj.getMonth()) ? new Date().getMonth() : dateObj.getMonth()) + 1;
@@ -516,7 +748,7 @@ export function allocateNextTermoNumber(dataConstatacao: string, targetUnit?: st
 export function saveRecord(record: ObjetoRecord, markAsEmitted = false, fileName?: string): ObjetoRecord {
   const activeUnit = (record.unidadeConstatacao || getActiveUnitName()).trim().toUpperCase();
   const allRecords = getRawAllRecords();
-  const existingIdx = allRecords.findIndex(r => r.id === record.id);
+  const existingIdx = allRecords.findIndex((r) => r.id === record.id);
   const now = new Date().toISOString();
 
   let updatedRecord: ObjetoRecord = {
@@ -529,7 +761,7 @@ export function saveRecord(record: ObjetoRecord, markAsEmitted = false, fileName
     const newVersion = (updatedRecord.versaoDocumento || 1) + (existingIdx >= 0 ? 1 : 0);
     updatedRecord.status = existingIdx >= 0 && record.status === 'termo_emitido' ? 'reemitido' : 'termo_emitido';
     updatedRecord.versaoDocumento = newVersion;
-    
+
     const safeTermo = record.termoNumero.replace(/[^a-zA-Z0-9]/g, '_');
     const emissionEntry = {
       id: 'emit-' + Date.now(),
@@ -540,10 +772,7 @@ export function saveRecord(record: ObjetoRecord, markAsEmitted = false, fileName
       nomeArquivoGerado: fileName || `Termo_Constatacao_${safeTermo}_${record.codigoRastreamento}.pdf`,
     };
 
-    updatedRecord.historicoEmissoes = [
-      ...(updatedRecord.historicoEmissoes || []),
-      emissionEntry,
-    ];
+    updatedRecord.historicoEmissoes = [...(updatedRecord.historicoEmissoes || []), emissionEntry];
   }
 
   if (existingIdx >= 0) {
@@ -554,7 +783,7 @@ export function saveRecord(record: ObjetoRecord, markAsEmitted = false, fileName
 
     const settings = getSettings(activeUnit);
     const parsedTermo = parseInt(record.termoNumero, 10);
-    const baseSeq = !isNaN(parsedTermo) && parsedTermo > 0 ? parsedTermo : (settings.numeroSequenciaInicial || 1);
+    const baseSeq = !isNaN(parsedTermo) && parsedTermo > 0 ? parsedTermo : settings.numeroSequenciaInicial || 1;
     const nextSeq = baseSeq + 1;
 
     const dateObj = new Date((record.dataConstatacao || '') + 'T12:00:00Z');
@@ -575,7 +804,9 @@ export function saveRecord(record: ObjetoRecord, markAsEmitted = false, fileName
 
   // Salvar no Firebase Firestore em nuvem
   try {
-    setDoc(doc(db, 'objetos_recondicionados', updatedRecord.id), updatedRecord).catch(() => {});
+    setDoc(doc(db, 'objetos_recondicionados', updatedRecord.id), updatedRecord).catch((err) => {
+      reportFirestoreError(err, OperationType.WRITE, `objetos_recondicionados/${updatedRecord.id}`);
+    });
   } catch (e) {}
 
   return updatedRecord;
@@ -585,9 +816,9 @@ export function logControleMensalEmissao(ano: number, mes: number, operador: str
   const allRecords = getRawAllRecords();
   const currentUnit = getActiveUnitName();
   const now = new Date().toISOString();
-  let changed = false;
+  const modifiedRecords: ObjetoRecord[] = [];
 
-  allRecords.forEach(r => {
+  allRecords.forEach((r) => {
     const rUnit = (r.unidadeConstatacao || '').trim().toUpperCase();
     if (rUnit === currentUnit && r.anoReferencia === ano && r.mesReferencia === mes && r.status !== 'cancelado') {
       r.historicoEmissoes = r.historicoEmissoes || [];
@@ -595,30 +826,30 @@ export function logControleMensalEmissao(ano: number, mes: number, operador: str
         id: 'hist-cm-' + Date.now() + '-' + r.id,
         tipoDocumento: 'controle_mensal',
         dataEmissao: now,
-        versao: (r.versaoDocumento || 1),
+        versao: r.versaoDocumento || 1,
         usuarioOperador: operador,
         nomeArquivoGerado: fileName,
       });
-      changed = true;
+      modifiedRecords.push(r);
     }
   });
 
-  if (changed) {
+  if (modifiedRecords.length > 0) {
     saveAllRecords(allRecords);
-    allRecords.forEach(r => {
-      const rUnit = (r.unidadeConstatacao || '').trim().toUpperCase();
-      if (rUnit === currentUnit) {
-        try {
-          setDoc(doc(db, 'objetos_recondicionados', r.id), r).catch(() => {});
-        } catch (e) {}
-      }
-    });
+    void commitBatchOperations(
+      modifiedRecords.map((r) => ({
+        type: 'set',
+        collectionPath: 'objetos_recondicionados',
+        docId: r.id,
+        data: r,
+      }))
+    );
   }
 }
 
 export function cancelRecord(id: string): boolean {
   const allRecords = getRawAllRecords();
-  const item = allRecords.find(r => r.id === id);
+  const item = allRecords.find((r) => r.id === id);
   if (!item) return false;
 
   item.status = 'cancelado';
@@ -626,7 +857,9 @@ export function cancelRecord(id: string): boolean {
   saveAllRecords(allRecords);
 
   try {
-    setDoc(doc(db, 'objetos_recondicionados', item.id), item).catch(() => {});
+    setDoc(doc(db, 'objetos_recondicionados', item.id), item).catch((err) => {
+      reportFirestoreError(err, OperationType.UPDATE, `objetos_recondicionados/${item.id}`);
+    });
   } catch (e) {}
 
   return true;
@@ -634,12 +867,14 @@ export function cancelRecord(id: string): boolean {
 
 export function deleteRecord(id: string): boolean {
   const allRecords = getRawAllRecords();
-  const nextRecords = allRecords.filter(r => r.id !== id);
+  const nextRecords = allRecords.filter((r) => r.id !== id);
   if (nextRecords.length === allRecords.length) return false;
   saveAllRecords(nextRecords);
 
   try {
-    deleteDoc(doc(db, 'objetos_recondicionados', id)).catch(() => {});
+    deleteDoc(doc(db, 'objetos_recondicionados', id)).catch((err) => {
+      reportFirestoreError(err, OperationType.DELETE, `objetos_recondicionados/${id}`);
+    });
   } catch (e) {}
 
   return true;
@@ -647,21 +882,31 @@ export function deleteRecord(id: string): boolean {
 
 export function deleteRecordsByMonth(ano: number, mes: number, targetUnit: string): void {
   const allRecords = getRawAllRecords();
-  const recordsToKeep = allRecords.filter(r => 
-    !(r.anoReferencia === ano && r.mesReferencia === mes && r.unidadeConstatacao === targetUnit)
+  const normalizedTarget = targetUnit.trim().toUpperCase();
+  const recordsToKeep = allRecords.filter(
+    (r) =>
+      !(
+        r.anoReferencia === ano &&
+        r.mesReferencia === mes &&
+        (r.unidadeConstatacao || '').trim().toUpperCase() === normalizedTarget
+      )
   );
   saveAllRecords(recordsToKeep);
 
-  // Note: Batch delete on Firestore would be more efficient, but we keep it simple for now
-  const recordsToDelete = allRecords.filter(r => 
-    r.anoReferencia === ano && r.mesReferencia === mes && r.unidadeConstatacao === targetUnit
+  const recordsToDelete = allRecords.filter(
+    (r) =>
+      r.anoReferencia === ano &&
+      r.mesReferencia === mes &&
+      (r.unidadeConstatacao || '').trim().toUpperCase() === normalizedTarget
   );
-  
-  for (const rec of recordsToDelete) {
-    try {
-      deleteDoc(doc(db, 'objetos_recondicionados', rec.id)).catch(() => {});
-    } catch (e) {}
-  }
+
+  void commitBatchOperations(
+    recordsToDelete.map((rec) => ({
+      type: 'delete',
+      collectionPath: 'objetos_recondicionados',
+      docId: rec.id,
+    }))
+  );
 }
 
 export function exportDataToJson(targetUnit?: string): string {
@@ -684,25 +929,31 @@ export function importDataFromJson(jsonStr: string): { success: boolean; count: 
     if (data.settings) {
       saveSettings(data.settings);
     }
-    
-    // Mesclar com registros existentes para não apagar outras unidades
+
     const all = getRawAllRecords();
     const map = new Map<string, ObjetoRecord>();
-    all.forEach(r => map.set(r.id, r));
+    all.forEach((r) => map.set(r.id, r));
     data.records.forEach((r: ObjetoRecord) => map.set(r.id, r));
     const merged = Array.from(map.values());
     saveAllRecords(merged);
 
-    // Salvar no Firestore
-    for (const r of data.records) {
-      try {
-        setDoc(doc(db, 'objetos_recondicionados', r.id), r).catch(() => {});
-      } catch (e) {}
-    }
+    // Salvar em lote no Firestore
+    void commitBatchOperations(
+      (data.records as ObjetoRecord[]).map((r) => ({
+        type: 'set',
+        collectionPath: 'objetos_recondicionados',
+        docId: r.id,
+        data: r,
+      }))
+    );
 
     return { success: true, count: data.records.length };
   } catch (err: unknown) {
-    return { success: false, count: 0, error: err instanceof Error ? err.message : 'Erro ao analisar arquivo JSON.' };
+    return {
+      success: false,
+      count: 0,
+      error: err instanceof Error ? err.message : 'Erro ao analisar arquivo JSON.',
+    };
   }
 }
 
@@ -729,7 +980,9 @@ export function setSequencialManual(novoSequencial: number, targetUnit?: string)
 
 export function resetToSampleData(): void {
   saveSettings(DEFAULT_SETTINGS);
-  const all = getRawAllRecords().filter(r => (r.unidadeConstatacao || '').toUpperCase() !== DEFAULT_SETTINGS.nomeUnidade);
+  const all = getRawAllRecords().filter(
+    (r) => (r.unidadeConstatacao || '').toUpperCase() !== DEFAULT_SETTINGS.nomeUnidade
+  );
   saveAllRecords([...all, ...INITIAL_SAMPLE_RECORDS]);
 }
 
@@ -748,49 +1001,158 @@ export async function getServerStatus(): Promise<ServerStatusInfo | null> {
   const unit = getActiveUnitName();
   return {
     status: 'online',
-    versao: '3.0-firebase-multi-unidade',
+    versao: '3.1-firebase-otimizado',
     unidade: unit,
-    servidorLocalIps: ['Firebase Firestore Cloud'],
+    servidorLocalIps: ['Firebase Firestore (Tempo Real por Unidade)'],
     port: 443,
     urlsAcesso: [getUnitShareUrl(unit)],
-    armazenamento: 'Google Firebase Firestore (Nuvem Compartilhada)',
+    armazenamento: 'Google Firebase Firestore (Tempo Real por Unidade + Cache Local)',
     horarioServidor: new Date().toISOString(),
   };
 }
 
-// Sincronização em tempo real com Firebase Firestore
-export async function syncWithServer(customUnit?: string): Promise<{ records: ObjetoRecord[]; settings: UnitSettings | null } | null> {
+export interface UnitSubscriptionCallbacks {
+  onRecordsChange: (records: ObjetoRecord[]) => void;
+  onSettingsChange: (settings: UnitSettings) => void;
+  onError?: (message: string) => void;
+}
+
+// Assinatura em tempo real filtrada estritamente pela unidade ativa (0 leituras ociosas)
+export function subscribeToUnitData(
+  targetUnit: string,
+  callbacks: UnitSubscriptionCallbacks
+): Unsubscribe {
+  const activeUnit = (targetUnit || getActiveUnitName()).trim().toUpperCase();
+
+  const recordsQuery = query(
+    collection(db, 'objetos_recondicionados'),
+    where('unidadeConstatacao', '==', activeUnit)
+  );
+
+  const unsubRecords = onSnapshot(
+    recordsQuery,
+    (snapshot) => {
+      if (
+        snapshot.empty &&
+        !snapshot.metadata.fromCache &&
+        activeUnit === DEFAULT_SETTINGS.nomeUnidade &&
+        !safeStorage.getItem(STORAGE_KEY_DEFAULT_SEEDED)
+      ) {
+        safeStorage.setItem(STORAGE_KEY_DEFAULT_SEEDED, '1');
+        const seeded = replaceUnitRecordsInLocalCache(activeUnit, INITIAL_SAMPLE_RECORDS);
+        callbacks.onRecordsChange(seeded);
+        void commitBatchOperations(
+          INITIAL_SAMPLE_RECORDS.map((r) => ({
+            type: 'set',
+            collectionPath: 'objetos_recondicionados',
+            docId: r.id,
+            data: r,
+          }))
+        );
+        return;
+      }
+
+      if (snapshot.metadata.fromCache && snapshot.empty) {
+        const localFallback = getAllRecords(activeUnit);
+        if (localFallback.length > 0) {
+          callbacks.onRecordsChange(localFallback);
+          return;
+        }
+      }
+
+      if (!snapshot.empty && activeUnit === DEFAULT_SETTINGS.nomeUnidade) {
+        safeStorage.setItem(STORAGE_KEY_DEFAULT_SEEDED, '1');
+      }
+
+      const cloudRecords: ObjetoRecord[] = snapshot.docs.map((docSnap) => docSnap.data() as ObjetoRecord);
+      const updated = replaceUnitRecordsInLocalCache(activeUnit, cloudRecords);
+      callbacks.onRecordsChange(updated);
+    },
+    (error) => {
+      reportFirestoreError(error, OperationType.GET, `objetos_recondicionados?unidade=${activeUnit}`, callbacks.onError);
+    }
+  );
+
+  const settingsRef = doc(db, 'configuracoes', activeUnit);
+  const unsubSettings = onSnapshot(
+    settingsRef,
+    (settingsSnap) => {
+      if (settingsSnap.exists()) {
+        const cloudSettings = saveSettingsLocal(settingsSnap.data() as UnitSettings);
+        callbacks.onSettingsChange(cloudSettings);
+      } else if (!settingsSnap.metadata.fromCache && !initializedUnitsInCloud.has(activeUnit)) {
+        initializedUnitsInCloud.add(activeUnit);
+        const localSettings = getSettings(activeUnit);
+        saveSettingsLocal(localSettings);
+        callbacks.onSettingsChange(localSettings);
+        setDoc(settingsRef, localSettings).catch((err) => {
+          reportFirestoreError(err, OperationType.WRITE, `configuracoes/${activeUnit}`, callbacks.onError);
+        });
+      }
+    },
+    (error) => {
+      reportFirestoreError(error, OperationType.GET, `configuracoes/${activeUnit}`, callbacks.onError);
+    }
+  );
+
+  return () => {
+    unsubRecords();
+    unsubSettings();
+  };
+}
+
+// Sincronização manual pontual por unidade (fallback quando necessário)
+export async function syncWithServer(
+  customUnit?: string
+): Promise<{ records: ObjetoRecord[]; settings: UnitSettings | null } | null> {
   try {
     const activeUnit = (customUnit || getActiveUnitName()).trim().toUpperCase();
 
-    // 1. Buscar registros do Firestore
-    const querySnapshot = await getDocs(collection(db, 'objetos_recondicionados'));
+    // 1. Buscar registros APENAS da unidade ativa no Firestore
+    const unitQuery = query(
+      collection(db, 'objetos_recondicionados'),
+      where('unidadeConstatacao', '==', activeUnit)
+    );
+    const querySnapshot = await getDocs(unitQuery);
     const cloudRecords: ObjetoRecord[] = [];
     querySnapshot.forEach((docSnap) => {
       cloudRecords.push(docSnap.data() as ObjetoRecord);
     });
 
     if (cloudRecords.length > 0) {
-      saveAllRecords(cloudRecords);
-    } else {
-      // Se a nuvem estiver vazia, sobe os dados locais de exemplo para São Manuel
       if (activeUnit === DEFAULT_SETTINGS.nomeUnidade) {
-        saveAllRecords(INITIAL_SAMPLE_RECORDS);
-        for (const r of INITIAL_SAMPLE_RECORDS) {
-          await setDoc(doc(db, 'objetos_recondicionados', r.id), r).catch(() => {});
-        }
+        safeStorage.setItem(STORAGE_KEY_DEFAULT_SEEDED, '1');
       }
+      replaceUnitRecordsInLocalCache(activeUnit, cloudRecords);
+    } else if (
+      activeUnit === DEFAULT_SETTINGS.nomeUnidade &&
+      !safeStorage.getItem(STORAGE_KEY_DEFAULT_SEEDED)
+    ) {
+      safeStorage.setItem(STORAGE_KEY_DEFAULT_SEEDED, '1');
+      replaceUnitRecordsInLocalCache(activeUnit, INITIAL_SAMPLE_RECORDS);
+      await commitBatchOperations(
+        INITIAL_SAMPLE_RECORDS.map((r) => ({
+          type: 'set',
+          collectionPath: 'objetos_recondicionados',
+          docId: r.id,
+          data: r,
+        }))
+      );
+    } else {
+      replaceUnitRecordsInLocalCache(activeUnit, []);
     }
 
     // 2. Buscar configurações da unidade ativa no Firestore
     let cloudSettings: UnitSettings | null = null;
     const settingsSnap = await getDoc(doc(db, 'configuracoes', activeUnit));
     if (settingsSnap.exists()) {
-      cloudSettings = settingsSnap.data() as UnitSettings;
-      saveSettings(cloudSettings);
-    } else {
+      cloudSettings = saveSettingsLocal(settingsSnap.data() as UnitSettings);
+    } else if (!initializedUnitsInCloud.has(activeUnit)) {
+      initializedUnitsInCloud.add(activeUnit);
       const localSettings = getSettings(activeUnit);
-      await setDoc(doc(db, 'configuracoes', activeUnit), localSettings).catch(() => {});
+      await setDoc(doc(db, 'configuracoes', activeUnit), localSettings).catch((err) => {
+        reportFirestoreError(err, OperationType.WRITE, `configuracoes/${activeUnit}`);
+      });
     }
 
     return {
@@ -798,29 +1160,28 @@ export async function syncWithServer(customUnit?: string): Promise<{ records: Ob
       settings: cloudSettings || getSettings(activeUnit),
     };
   } catch (err) {
+    reportFirestoreError(err, OperationType.GET, 'objetos_recondicionados');
     return null;
   }
 }
 
 export async function getRegisteredUnits(): Promise<string[]> {
   const unitsSet = new Set<string>();
-  unitsSet.add('CDD SÃO MANUEL');
-  
+  unitsSet.add(DEFAULT_SETTINGS.nomeUnidade);
+
   const allLocal = getRawAllRecords();
-  allLocal.forEach(r => {
+  allLocal.forEach((r) => {
     if (r.unidadeConstatacao && r.unidadeConstatacao.trim()) {
       unitsSet.add(r.unidadeConstatacao.trim().toUpperCase());
     }
   });
 
-  try {
-    const snap = await getDocs(collection(db, 'configuracoes'));
-    snap.forEach(d => {
-      if (d.id && d.id !== 'unidade' && d.id !== 'padrao') {
-        unitsSet.add(d.id.trim().toUpperCase());
-      }
-    });
-  } catch (e) {}
+  const registered = await getAllRegisteredUnitsList(false);
+  registered.forEach((u) => {
+    if (u.nomeUnidade && u.nomeUnidade.trim()) {
+      unitsSet.add(u.nomeUnidade.trim().toUpperCase());
+    }
+  });
 
   return Array.from(unitsSet).sort();
 }

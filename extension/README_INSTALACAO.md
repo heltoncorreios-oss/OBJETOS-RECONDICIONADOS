@@ -16,14 +16,16 @@ Na raiz do projeto (em ambiente de desenvolvimento), execute:
 npm run build:extension
 ```
 
-Será criada a pasta `/dist-extension` contendo:
+Será criada a pasta `/dist-extension` (e gerado o pacote `/public/extensao-sro-piloto.zip`) contendo:
 - `manifest.json`
 - `background.js`
 - `appBridge.js`
 - `sroContentScript.js`
+- `sroMainClickHelper.js`
+- `buscaCepContentScript.js`
 - `popup.html` e `popup.js`
 
-Copie a pasta `dist-extension` inteira para o computador de teste (ou utilize-a diretamente na estação).
+Copie a pasta `dist-extension` (ou distribua o arquivo `extensao-sro-piloto.zip`) para o computador da unidade. Para atualizar uma estação existente, substitua os arquivos e clique em **Recarregar** na tela `edge://extensions` / `chrome://extensions`.
 
 ---
 

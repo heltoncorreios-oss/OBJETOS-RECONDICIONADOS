@@ -33,6 +33,7 @@ import {
   consultarObjetoSroEContatos,
   getConfiguredSroAgentUrl,
   getDetectedExtensionInfo,
+  LATEST_EXTENSION_VERSION,
   processarConteudoSroReal,
   setConfiguredSroAgentUrl,
   SRO_INTRANET_URL,
@@ -872,14 +873,17 @@ export const CadastroForm: React.FC<CadastroFormProps> = ({
                           <ExternalLink className="w-3 h-3" />
                           Abrir SRO Intranet na aba autenticada
                         </a>
-                        {!getDetectedExtensionInfo().detected && (
+                        {(!getDetectedExtensionInfo().detected ||
+                          getDetectedExtensionInfo().version !== LATEST_EXTENSION_VERSION) && (
                           <a
                             href="/extensao-sro-piloto.zip"
                             download="extensao-sro-piloto.zip"
                             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#00416B] text-white text-[11px] font-bold hover:bg-[#002D56]"
                           >
                             <Download className="w-3 h-3 text-yellow-300" />
-                            Baixar Extensão SRO (.zip)
+                            {getDetectedExtensionInfo().detected
+                              ? `Atualizar Extensão SRO (v${LATEST_EXTENSION_VERSION} .zip)`
+                              : `Baixar Extensão SRO (v${LATEST_EXTENSION_VERSION} .zip)`}
                           </a>
                         )}
                       </div>
@@ -892,9 +896,10 @@ export const CadastroForm: React.FC<CadastroFormProps> = ({
                         Agente local
                       </button>
                     </div>
-                    {!getDetectedExtensionInfo().detected && (
+                    {(!getDetectedExtensionInfo().detected ||
+                      getDetectedExtensionInfo().version !== LATEST_EXTENSION_VERSION) && (
                       <p className="text-[11px] text-slate-700">
-                        Para consulta automática nesta estação: baixe o <strong>.zip</strong> acima, extraia a pasta e carregue em <code>edge://extensions</code> ou <code>chrome://extensions</code> (Modo do desenvolvedor → Carregar sem compactação).
+                        Para consulta automática atualizada nesta estação: baixe o <strong>.zip (v{LATEST_EXTENSION_VERSION})</strong> acima, extraia substituindo a pasta antiga e carregue/recarregue em <code>edge://extensions</code> ou <code>chrome://extensions</code> (Modo do desenvolvedor → Carregar sem compactação / Recarregar).
                       </p>
                     )}
 

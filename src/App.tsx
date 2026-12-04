@@ -18,7 +18,7 @@ import {
   getSettings, 
   logControleMensalEmissao,
   deleteRecord,
-  syncWithServer,
+  subscribeToUnitData,
   getServerStatus,
   ServerStatusInfo,
   exportDataToJson,
@@ -39,8 +39,9 @@ import {
 import { CheckCircle2, CloudUpload, Download } from 'lucide-react';
 
 export default function App() {
+  const [activeUnit, setActiveUnit] = useState<string>(() => getActiveUnitName());
   const [records, setRecords] = useState<ObjetoRecord[]>([]);
-  const [settings, setSettings] = useState<UnitSettings>(getSettings());
+  const [settings, setSettings] = useState<UnitSettings>(() => getSettings());
   const [currentTab, setCurrentTab] = useState<string>('controle_mensal');
   const [editingRecord, setEditingRecord] = useState<ObjetoRecord | null>(null);
   const [serverInfo, setServerInfo] = useState<ServerStatusInfo | null>(null);
@@ -81,46 +82,39 @@ export default function App() {
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  // Carregar dados e sincronizar com o Servidor Local Central
+  // Carregar cache local e manter assinatura em tempo real filtrada pela unidade ativa
   useEffect(() => {
-    const activeUnit = getActiveUnitName();
     refreshData(activeUnit);
+    getServerStatus().then(info => {
+      if (info) setServerInfo(info);
+    });
 
-    const doSync = () => {
-      syncWithServer().then(res => {
-        if (res) {
-          setRecords(prev => {
-            if (prev.length !== res.records.length || JSON.stringify(prev) !== JSON.stringify(res.records)) {
-              return res.records;
-            }
-            return prev;
-          });
-          if (res.settings) {
-            setSettings(prev => {
-              if (JSON.stringify(prev) !== JSON.stringify(res.settings)) {
-                return res.settings!;
-              }
-              return prev;
-            });
+    const unsubscribe = subscribeToUnitData(activeUnit, {
+      onRecordsChange: (cloudRecords) => {
+        setRecords(prev => {
+          if (prev.length !== cloudRecords.length || JSON.stringify(prev) !== JSON.stringify(cloudRecords)) {
+            return cloudRecords;
           }
-        }
-      });
-      getServerStatus().then(info => {
-        if (info) setServerInfo(info);
-      });
-    };
-
-    doSync();
-
-    // Polling a cada 5 segundos para refletir cadastros de outros computadores da rede
-    const interval = setInterval(doSync, 5000);
-    window.addEventListener('focus', doSync);
+          return prev;
+        });
+      },
+      onSettingsChange: (cloudSettings) => {
+        setSettings(prev => {
+          if (JSON.stringify(prev) !== JSON.stringify(cloudSettings)) {
+            return cloudSettings;
+          }
+          return prev;
+        });
+      },
+      onError: (msg) => {
+        showToast(msg);
+      },
+    });
 
     return () => {
-      clearInterval(interval);
-      window.removeEventListener('focus', doSync);
+      unsubscribe();
     };
-  }, []);
+  }, [activeUnit]);
 
   const refreshData = (unit?: string) => {
     const loadedRecords = getAllRecords(unit);
@@ -130,15 +124,11 @@ export default function App() {
   };
 
   const handleSwitchUnit = (newUnit: string) => {
-    setActiveUnitName(newUnit, true);
-    refreshData(newUnit);
-    showToast(`Ambiente alterado para: ${newUnit}`);
-    syncWithServer(newUnit).then(res => {
-      if (res) {
-        setRecords(res.records);
-        if (res.settings) setSettings(res.settings);
-      }
-    });
+    const normalizedUnit = newUnit.trim().toUpperCase();
+    setActiveUnitName(normalizedUnit, true);
+    setActiveUnit(normalizedUnit);
+    refreshData(normalizedUnit);
+    showToast(`Ambiente alterado para: ${normalizedUnit}`);
   };
 
   // Handlers para Ações de PDF
@@ -378,9 +368,11 @@ export default function App() {
             onSwitchUnit={handleSwitchUnit}
             onOpenMcuModal={() => setIsMcuModalOpen(true)}
             onSettingsUpdated={(newSettings) => {
-              setActiveUnitName(newSettings.nomeUnidade, true);
+              const normalizedUnit = (newSettings.nomeUnidade || getActiveUnitName()).trim().toUpperCase();
+              setActiveUnitName(normalizedUnit, true);
+              setActiveUnit(normalizedUnit);
               setSettings(newSettings);
-              refreshData(newSettings.nomeUnidade);
+              refreshData(normalizedUnit);
               showToast('Configurações atualizadas com sucesso!');
             }}
             onDataReset={() => {

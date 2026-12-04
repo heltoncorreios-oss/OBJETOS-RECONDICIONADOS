@@ -13,10 +13,11 @@ import {
 } from '../../src/services/cepService';
 import { parseSroContent, parseWeightToGrams } from '../../src/services/sroParser';
 import {
+  LATEST_EXTENSION_VERSION,
   OFFICIAL_APP_ORIGIN as SERVICE_APP_ORIGIN,
   validateExtensionSroResponse,
 } from '../../src/services/sroService';
-import { OFFICIAL_APP_ORIGIN } from '../src/config';
+import { EXTENSION_VERSION, OFFICIAL_APP_ORIGIN } from '../src/config';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -31,6 +32,8 @@ function testManifestAndOrigins() {
 
   const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
   assert.equal(manifest.manifest_version, 3);
+  assert.equal(manifest.version, LATEST_EXTENSION_VERSION);
+  assert.equal(EXTENSION_VERSION, LATEST_EXTENSION_VERSION);
 
   // Permissões estritamente necessárias
   assert.deepEqual(manifest.permissions, ['storage', 'tabs']);

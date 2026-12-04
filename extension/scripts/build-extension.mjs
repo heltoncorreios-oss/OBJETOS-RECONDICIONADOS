@@ -161,9 +161,14 @@ async function buildExtension() {
     .filter((f) => fs.statSync(path.join(OUT_DIR, f)).isFile())
     .sort();
 
+  const manifestJson = JSON.parse(
+    fs.readFileSync(path.join(EXT_DIR, 'manifest.json'), 'utf8')
+  );
+  const extVersion = manifestJson.version || '1.1.0';
+
   const readmeTxt = [
-    'CORREIOS SRO - CONTROLE DE RECONDICIONADOS (EXTENSAO PILOTO)',
-    '============================================================',
+    `CORREIOS SRO - CONTROLE DE RECONDICIONADOS (EXTENSAO v${extVersion})`,
+    '==================================================================',
     '',
     'Como instalar em outra estacao (nao precisa Node.js nem baixar codigo-fonte):',
     '1. Extraia este arquivo .zip (clique direito -> Extrair Tudo...).',
@@ -171,6 +176,11 @@ async function buildExtension() {
     '3. Ative a chave "Modo do desenvolvedor" (canto superior direito ou menu esquerdo).',
     '4. Clique em "Carregar sem compactacao" e selecione esta pasta extraida (onde esta o manifest.json).',
     '5. Mantenha uma aba logada em https://srointranet.correios.com.br/rastreamento e recarregue (F5) o sistema.',
+    '',
+    'Como ATUALIZAR quem ja tinha uma versao anterior instalada:',
+    '1. Extraia este novo .zip substituindo os arquivos na pasta antiga (ou carregue a nova pasta).',
+    '2. Em edge://extensions ou chrome://extensions, clique no icone de Recarregar (seta circular) na extensao.',
+    '3. Dê F5 na aba do sistema de Recondicionados.',
     '',
   ].join('\r\n');
 
