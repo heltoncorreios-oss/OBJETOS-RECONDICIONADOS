@@ -82,6 +82,12 @@ function testManifestAndOrigins() {
 function testParserRules() {
   assert.equal(parseWeightToGrams('2,580 kg'), 2580);
   assert.equal(parseWeightToGrams('0,760 kg'), 760);
+  assert.equal(parseWeightToGrams('0.275 g'), 275);
+  assert.equal(parseWeightToGrams('0,275 g'), 275);
+  assert.equal(parseWeightToGrams('0.275 kg'), 275);
+  assert.equal(parseWeightToGrams('1.250 g'), 1250);
+  assert.equal(parseWeightToGrams('275 g'), 275);
+  assert.equal(parseWeightToGrams('0.085 g'), 85);
 
   const html = `
     <div>Objeto: AE047884658BR</div>
@@ -327,6 +333,26 @@ function testParserRules() {
   assert.equal(parsedDepoisHorario.data?.numeroRemetente, '42');
   assert.equal(parsedDepoisHorario.data?.valorDeclarado, 'NÃO');
   assert.equal(parsedDepoisHorario.data?.pesoGramas, 1150);
+
+  // Regressão: peso exibido pelo SRO com "0.275 g" (ex: AE248842014BR) deve converter para 275 g
+  const pesoFracionadoGHtml = `
+    <table>
+      <tr><th colspan="2">AE248842014BR - Postagem (PO)</th></tr>
+      <tr><td>Unidade:</td><td>05154970 / AGF BANDEIRANTES</td></tr>
+      <tr><td>CEP Destinatário:</td><td>18652170 &nbsp; Destinatário: Malena Feliciano</td></tr>
+      <tr><td>Número Logradouro:</td><td>183</td></tr>
+      <tr><td>CEP Remetente:</td><td>05138040 &nbsp; Remetente: Bernardo Tiburcio Sanchez</td></tr>
+      <tr><td>Número Logradouro:</td><td>732</td></tr>
+      <tr><td>AR:</td><td>N &nbsp; TIPO: Sem AR &nbsp; MP: N &nbsp; VD: N</td></tr>
+      <tr><td>Código de Serviço:</td><td>03220 - SEDEX CONTRATO AG &nbsp; Peso: 0.275 g</td></tr>
+    </table>
+  `;
+  const parsedFracionadoG = parseSroContent(pesoFracionadoGHtml, 'AE248842014BR');
+  assert.equal(parsedFracionadoG.ok, true);
+  assert.equal(parsedFracionadoG.data?.pesoGramas, 275);
+  assert.equal(parsedFracionadoG.data?.unidadePostagem, '05154970 / AGF BANDEIRANTES');
+  assert.equal(parsedFracionadoG.data?.cepDestinatario, '18652170');
+  assert.equal(parsedFracionadoG.data?.cepRemetente, '05138040');
 }
 
 function testBuscaCepIntranetParser() {

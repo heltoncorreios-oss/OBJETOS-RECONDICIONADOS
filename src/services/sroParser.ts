@@ -63,7 +63,9 @@ export function parseWeightToGrams(rawWeight: string | number | null | undefined
   if (rawWeight === null || rawWeight === undefined) return null;
   if (typeof rawWeight === 'number') {
     if (!Number.isFinite(rawWeight) || rawWeight <= 0) return null;
-    // Se vier número decimal menor que 100 (provável kg), ou string já tratada
+    if (rawWeight < 1) {
+      return Math.round(rawWeight * 1000);
+    }
     return Math.round(rawWeight);
   }
 
@@ -79,21 +81,25 @@ export function parseWeightToGrams(rawWeight: string | number | null | undefined
   if (!numMatch) return null;
 
   const numStr = numMatch[1];
+  const cleanNum = parseFloat(numStr.replace(',', '.'));
+  if (!Number.isFinite(cleanNum) || cleanNum <= 0) return null;
 
   if (hasGramsUnit) {
-    const cleanNum = parseFloat(numStr.replace(',', '.'));
-    return Number.isFinite(cleanNum) && cleanNum > 0 ? Math.round(cleanNum) : null;
+    // No SRO Intranet, pesos < 1 kg frequentemente aparecem como "0.275 g" ou "0,275 g" (em kg apesar do rótulo "g"),
+    // e pesos >= 1 kg com 3 casas decimais como "1.250 g" / "2,580 g".
+    if (cleanNum < 1 || /[.,]\d{3}$/.test(numStr)) {
+      return Math.round(cleanNum * 1000);
+    }
+    return Math.round(cleanNum);
   }
 
   if (hasKgUnit) {
-    const cleanNum = parseFloat(numStr.replace(',', '.'));
-    return Number.isFinite(cleanNum) && cleanNum > 0 ? Math.round(cleanNum * 1000) : null;
+    return Math.round(cleanNum * 1000);
   }
 
-  // Sem unidade explícita: no SRO, pesos vêm em kg com vírgula ou 3 casas decimais (ex: "2,580" ou "2.580")
-  if (/[.,]\d{1,3}$/.test(numStr)) {
-    const cleanNum = parseFloat(numStr.replace(',', '.'));
-    return Number.isFinite(cleanNum) && cleanNum > 0 ? Math.round(cleanNum * 1000) : null;
+  // Sem unidade explícita: no SRO, pesos vêm em kg com vírgula/ponto e 1 a 3 casas decimais (ex: "2,580", "0.275")
+  if (cleanNum < 1 || /[.,]\d{1,3}$/.test(numStr)) {
+    return Math.round(cleanNum * 1000);
   }
 
   // Inteiro sem unidade (ex: "2580")
@@ -462,7 +468,7 @@ export function parseSroContent(
   const rawPeso = extractFirstMatch(poSection, [
     /Peso(?:\s+Informado|\s+Tarifado|\s*\(\s*kg\s*\)|\s*\(\s*g\s*\))?[ \t]*(?:[:=|]+[ \t]*)+([^\n|;]+)/i,
     /\b(\d+[.,]\d{1,3}\s*kg)\b/i,
-    /\b(\d+\s*(?:g|gs))\b/i,
+    /\b(\d+(?:[.,]\d{1,3})?\s*(?:g|gs))\b/i,
   ]);
   const pesoGramas = parseWeightToGrams(rawPeso);
 

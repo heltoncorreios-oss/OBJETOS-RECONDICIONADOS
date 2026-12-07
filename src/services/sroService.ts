@@ -20,7 +20,7 @@ import {
 
 export const SRO_INTRANET_URL = 'https://srointranet.correios.com.br/rastreamento';
 export const OFFICIAL_APP_ORIGIN = 'https://recondicionamentodeobjetos.vercel.app';
-export const LATEST_EXTENSION_VERSION = '1.1.0';
+export const LATEST_EXTENSION_VERSION = '1.1.1';
 const APP_CHANNEL_SOURCE = 'CORREIOS_RECONDICIONADOS_APP';
 const EXT_CHANNEL_SOURCE = 'CORREIOS_SRO_EXTENSION_V1';
 const SRO_AGENT_URL_STORAGE_KEY = 'cdd_sro_agent_url';

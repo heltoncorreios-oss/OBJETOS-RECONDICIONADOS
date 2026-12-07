@@ -21,6 +21,9 @@ function parseWeightToGrams(rawWeight) {
   if (rawWeight === null || rawWeight === void 0) return null;
   if (typeof rawWeight === "number") {
     if (!Number.isFinite(rawWeight) || rawWeight <= 0) return null;
+    if (rawWeight < 1) {
+      return Math.round(rawWeight * 1e3);
+    }
     return Math.round(rawWeight);
   }
   const trimmed = rawWeight.trim();
@@ -32,17 +35,19 @@ function parseWeightToGrams(rawWeight) {
   const numMatch = trimmed.match(/(\d+(?:[.,]\d+)?)/);
   if (!numMatch) return null;
   const numStr = numMatch[1];
+  const cleanNum = parseFloat(numStr.replace(",", "."));
+  if (!Number.isFinite(cleanNum) || cleanNum <= 0) return null;
   if (hasGramsUnit) {
-    const cleanNum = parseFloat(numStr.replace(",", "."));
-    return Number.isFinite(cleanNum) && cleanNum > 0 ? Math.round(cleanNum) : null;
+    if (cleanNum < 1 || /[.,]\d{3}$/.test(numStr)) {
+      return Math.round(cleanNum * 1e3);
+    }
+    return Math.round(cleanNum);
   }
   if (hasKgUnit) {
-    const cleanNum = parseFloat(numStr.replace(",", "."));
-    return Number.isFinite(cleanNum) && cleanNum > 0 ? Math.round(cleanNum * 1e3) : null;
+    return Math.round(cleanNum * 1e3);
   }
-  if (/[.,]\d{1,3}$/.test(numStr)) {
-    const cleanNum = parseFloat(numStr.replace(",", "."));
-    return Number.isFinite(cleanNum) && cleanNum > 0 ? Math.round(cleanNum * 1e3) : null;
+  if (cleanNum < 1 || /[.,]\d{1,3}$/.test(numStr)) {
+    return Math.round(cleanNum * 1e3);
   }
   const intVal = parseInt(numStr, 10);
   return Number.isFinite(intVal) && intVal > 0 ? intVal : null;
@@ -319,7 +324,7 @@ function parseSroContent(rawInput, expectedTrackingCode) {
   const rawPeso = extractFirstMatch(poSection, [
     /Peso(?:\s+Informado|\s+Tarifado|\s*\(\s*kg\s*\)|\s*\(\s*g\s*\))?[ \t]*(?:[:=|]+[ \t]*)+([^\n|;]+)/i,
     /\b(\d+[.,]\d{1,3}\s*kg)\b/i,
-    /\b(\d+\s*(?:g|gs))\b/i
+    /\b(\d+(?:[.,]\d{1,3})?\s*(?:g|gs))\b/i
   ]);
   const pesoGramas = parseWeightToGrams(rawPeso);
   const rawVd = extractFirstMatch(poSection, [
@@ -595,7 +600,7 @@ var SRO_INTRANET_ORIGIN = "https://srointranet.correios.com.br";
 var SRO_INTRANET_BASE_URL = `${SRO_INTRANET_ORIGIN}/rastreamento`;
 var BUSCA_CEP_ORIGIN = "https://buscacepintra.correios.com.br";
 var BUSCA_CEP_URL = `${BUSCA_CEP_ORIGIN}/app/endereco/index.php`;
-var EXTENSION_VERSION = "1.1.0";
+var EXTENSION_VERSION = "1.1.1";
 var EXTENSION_QUERY_TIMEOUT_MS = 2e4;
 var EXTENSION_TAB_LOAD_TIMEOUT_MS = 12e3;
 var BUSCA_CEP_QUERY_TIMEOUT_MS = 12e3;
