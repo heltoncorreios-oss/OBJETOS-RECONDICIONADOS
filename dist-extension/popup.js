@@ -6,7 +6,7 @@
   var SRO_INTRANET_BASE_URL = `${SRO_INTRANET_ORIGIN}/rastreamento`;
   var BUSCA_CEP_ORIGIN = "https://buscacepintra.correios.com.br";
   var BUSCA_CEP_URL = `${BUSCA_CEP_ORIGIN}/app/endereco/index.php`;
-  var EXTENSION_VERSION = "1.1.1";
+  var EXTENSION_VERSION = "1.1.2";
 
   // extension/src/popup.ts
   async function initPopup() {

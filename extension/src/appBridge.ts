@@ -41,11 +41,37 @@ function sanitizeTrackingCode(raw: unknown): string {
   return raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
+function getInstalledExtensionVersion(): string {
+  try {
+    return chrome.runtime?.getManifest?.()?.version || EXTENSION_VERSION;
+  } catch {
+    return EXTENSION_VERSION;
+  }
+}
+
+function markExtensionPresenceInDom(): void {
+  const version = getInstalledExtensionVersion();
+  const apply = () => {
+    try {
+      document.documentElement?.setAttribute('data-sro-ext-version', version);
+    } catch {
+      // Ignorar caso o DOM ainda não esteja acessível
+    }
+  };
+  apply();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', apply, { once: true });
+  }
+}
+
 if (isTrustedPageContext()) {
+  const version = getInstalledExtensionVersion();
+  markExtensionPresenceInDom();
+
   // Anunciar disponibilidade da extensão apenas para a origem oficial
   postBackToApp({
     type: 'SRO_EXT_READY',
-    extensionVersion: EXTENSION_VERSION,
+    extensionVersion: version,
   });
 
   window.addEventListener('message', (event: MessageEvent) => {
@@ -62,14 +88,18 @@ if (isTrustedPageContext()) {
         typeof msg.requestId === 'string' && REQUEST_ID_REGEX.test(msg.requestId)
           ? msg.requestId
           : '';
+      const currentVersion = getInstalledExtensionVersion();
+      markExtensionPresenceInDom();
+      postBackToApp({
+        type: 'SRO_EXT_PONG',
+        requestId,
+        extensionVersion: currentVersion,
+      });
+
+      // Acordar o Service Worker em paralelo para agilizar a primeira consulta
       try {
-        chrome.runtime.sendMessage({ type: 'SRO_EXT_PING' }, (res) => {
-          if (chrome.runtime.lastError || !res?.ok) return;
-          postBackToApp({
-            type: 'SRO_EXT_PONG',
-            requestId,
-            extensionVersion: res.extensionVersion || EXTENSION_VERSION,
-          });
+        chrome.runtime.sendMessage({ type: 'SRO_EXT_PING' }, () => {
+          void chrome.runtime.lastError;
         });
       } catch {
         // Ignorar caso o contexto da extensão tenha sido recarregado

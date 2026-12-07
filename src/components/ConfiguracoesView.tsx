@@ -60,7 +60,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
   const handleCheckExtensionVersion = async (force = false) => {
     setCheckingExt(true);
     try {
-      await pingSroExtension(500, force);
+      await pingSroExtension(1200, force);
       setExtInfo(getDetectedExtensionInfo());
     } finally {
       setCheckingExt(false);
@@ -70,7 +70,7 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
 
   useEffect(() => {
     let active = true;
-    void pingSroExtension(500).then(() => {
+    void pingSroExtension(1200).then(() => {
       if (active) {
         setExtInfo(getDetectedExtensionInfo());
         setExtCheckedOnce(true);
@@ -579,12 +579,27 @@ export const ConfiguracoesView: React.FC<ConfiguracoesViewProps> = ({
                         ? 'Verificando extensão...'
                         : isOfficialOrigin
                         ? 'Não detectada neste navegador'
-                        : 'Detecção ativa apenas no link oficial'}
+                        : 'Você está na tela de pré-visualização'}
                     </span>
-                    {extCheckedOnce && isOfficialOrigin && !checkingExt && (
-                      <span className="text-[11px] text-slate-500 block mt-0.5">
-                        Se já instalou ou atualizou, clique em Recarregar na extensão e dê <strong>F5</strong> nesta página.
+                    {!isOfficialOrigin ? (
+                      <span className="text-[11px] text-slate-600 block mt-0.5">
+                        Por segurança, a extensão só conecta no endereço oficial:{' '}
+                        <a
+                          href={OFFICIAL_APP_ORIGIN}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-bold text-[#00416B] underline"
+                        >
+                          {OFFICIAL_APP_ORIGIN.replace('https://', '')}
+                        </a>
                       </span>
+                    ) : (
+                      extCheckedOnce &&
+                      !checkingExt && (
+                        <span className="text-[11px] text-slate-500 block mt-0.5">
+                          Se já instalou ou atualizou, clique em Recarregar na extensão e dê <strong>F5</strong> nesta página.
+                        </span>
+                      )
                     )}
                   </div>
                 )}

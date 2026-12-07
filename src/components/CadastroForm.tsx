@@ -152,7 +152,7 @@ export const CadastroForm: React.FC<CadastroFormProps> = ({
 
   useEffect(() => {
     let active = true;
-    void pingSroExtension(500).then(() => {
+    void pingSroExtension(1200).then(() => {
       if (active) {
         setExtInfo(getDetectedExtensionInfo());
       }
@@ -844,9 +844,21 @@ export const CadastroForm: React.FC<CadastroFormProps> = ({
                   </span>
                 ) : (
                   <span className="text-slate-500">
-                    {typeof window !== 'undefined' && window.location.origin === OFFICIAL_APP_ORIGIN
-                      ? 'não detectada'
-                      : 'detecção no link oficial'}
+                    {typeof window !== 'undefined' && window.location.origin === OFFICIAL_APP_ORIGIN ? (
+                      'não detectada'
+                    ) : (
+                      <>
+                        conectada apenas em{' '}
+                        <a
+                          href={OFFICIAL_APP_ORIGIN}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-bold text-[#00416B] underline"
+                        >
+                          recondicionamentodeobjetos.vercel.app
+                        </a>
+                      </>
+                    )}
                   </span>
                 )}
                 <span className="text-slate-400">·</span>

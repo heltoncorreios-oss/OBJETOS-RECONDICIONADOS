@@ -20,7 +20,7 @@ import {
 
 export const SRO_INTRANET_URL = 'https://srointranet.correios.com.br/rastreamento';
 export const OFFICIAL_APP_ORIGIN = 'https://recondicionamentodeobjetos.vercel.app';
-export const LATEST_EXTENSION_VERSION = '1.1.1';
+export const LATEST_EXTENSION_VERSION = '1.1.2';
 const APP_CHANNEL_SOURCE = 'CORREIOS_RECONDICIONADOS_APP';
 const EXT_CHANNEL_SOURCE = 'CORREIOS_SRO_EXTENSION_V1';
 const SRO_AGENT_URL_STORAGE_KEY = 'cdd_sro_agent_url';
@@ -47,6 +47,18 @@ if (typeof window !== 'undefined' && window.location.origin === OFFICIAL_APP_ORI
 }
 
 export function getDetectedExtensionInfo(): { detected: boolean; version: string } {
+  if (
+    !extensionReadyHint &&
+    typeof window !== 'undefined' &&
+    typeof document !== 'undefined' &&
+    window.location.origin === OFFICIAL_APP_ORIGIN
+  ) {
+    const domVersion = document.documentElement?.getAttribute('data-sro-ext-version');
+    if (domVersion) {
+      extensionReadyHint = true;
+      extensionVersionHint = domVersion;
+    }
+  }
   return { detected: extensionReadyHint, version: extensionVersionHint };
 }
 
@@ -307,7 +319,7 @@ export function validateExtensionSroResponse(
   };
 }
 
-export async function pingSroExtension(timeoutMs = 350, forcePing = false): Promise<boolean> {
+export async function pingSroExtension(timeoutMs = 1500, forcePing = false): Promise<boolean> {
   if (typeof window === 'undefined' || window.location.origin !== OFFICIAL_APP_ORIGIN) {
     return false;
   }

@@ -6,7 +6,7 @@
   var SRO_INTRANET_BASE_URL = `${SRO_INTRANET_ORIGIN}/rastreamento`;
   var BUSCA_CEP_ORIGIN = "https://buscacepintra.correios.com.br";
   var BUSCA_CEP_URL = `${BUSCA_CEP_ORIGIN}/app/endereco/index.php`;
-  var EXTENSION_VERSION = "1.1.1";
+  var EXTENSION_VERSION = "1.1.2";
   var APP_CHANNEL_SOURCE = "CORREIOS_RECONDICIONADOS_APP";
   var EXT_CHANNEL_SOURCE = "CORREIOS_SRO_EXTENSION_V1";
 
@@ -30,10 +30,32 @@
     if (typeof raw !== "string") return "";
     return raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
   }
+  function getInstalledExtensionVersion() {
+    try {
+      return chrome.runtime?.getManifest?.()?.version || EXTENSION_VERSION;
+    } catch {
+      return EXTENSION_VERSION;
+    }
+  }
+  function markExtensionPresenceInDom() {
+    const version = getInstalledExtensionVersion();
+    const apply = () => {
+      try {
+        document.documentElement?.setAttribute("data-sro-ext-version", version);
+      } catch {
+      }
+    };
+    apply();
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", apply, { once: true });
+    }
+  }
   if (isTrustedPageContext()) {
+    const version = getInstalledExtensionVersion();
+    markExtensionPresenceInDom();
     postBackToApp({
       type: "SRO_EXT_READY",
-      extensionVersion: EXTENSION_VERSION
+      extensionVersion: version
     });
     window.addEventListener("message", (event) => {
       if (!isTrustedPageContext()) return;
@@ -44,14 +66,16 @@
       if (msg.source !== APP_CHANNEL_SOURCE) return;
       if (msg.type === "SRO_EXT_PING") {
         const requestId = typeof msg.requestId === "string" && REQUEST_ID_REGEX.test(msg.requestId) ? msg.requestId : "";
+        const currentVersion = getInstalledExtensionVersion();
+        markExtensionPresenceInDom();
+        postBackToApp({
+          type: "SRO_EXT_PONG",
+          requestId,
+          extensionVersion: currentVersion
+        });
         try {
-          chrome.runtime.sendMessage({ type: "SRO_EXT_PING" }, (res) => {
-            if (chrome.runtime.lastError || !res?.ok) return;
-            postBackToApp({
-              type: "SRO_EXT_PONG",
-              requestId,
-              extensionVersion: res.extensionVersion || EXTENSION_VERSION
-            });
+          chrome.runtime.sendMessage({ type: "SRO_EXT_PING" }, () => {
+            void chrome.runtime.lastError;
           });
         } catch {
         }
