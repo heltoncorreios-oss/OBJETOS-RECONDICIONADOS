@@ -307,11 +307,16 @@ export function validateExtensionSroResponse(
   };
 }
 
-export async function pingSroExtension(timeoutMs = 350): Promise<boolean> {
+export async function pingSroExtension(timeoutMs = 350, forcePing = false): Promise<boolean> {
   if (typeof window === 'undefined' || window.location.origin !== OFFICIAL_APP_ORIGIN) {
     return false;
   }
-  if (extensionReadyHint) return true;
+  if (extensionReadyHint && !forcePing) return true;
+
+  if (forcePing) {
+    extensionReadyHint = false;
+    extensionVersionHint = '';
+  }
 
   const requestId = createRequestNonce();
 

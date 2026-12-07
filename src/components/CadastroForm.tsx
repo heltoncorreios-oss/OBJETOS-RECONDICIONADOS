@@ -34,6 +34,8 @@ import {
   getConfiguredSroAgentUrl,
   getDetectedExtensionInfo,
   LATEST_EXTENSION_VERSION,
+  OFFICIAL_APP_ORIGIN,
+  pingSroExtension,
   processarConteudoSroReal,
   setConfiguredSroAgentUrl,
   SRO_INTRANET_URL,
@@ -146,6 +148,19 @@ export const CadastroForm: React.FC<CadastroFormProps> = ({
   const [sroPasteContent, setSroPasteContent] = useState<string>('');
   const [showAgentConfig, setShowAgentConfig] = useState<boolean>(false);
   const [sroAgentUrlInput, setSroAgentUrlInput] = useState<string>(() => getConfiguredSroAgentUrl());
+  const [extInfo, setExtInfo] = useState(() => getDetectedExtensionInfo());
+
+  useEffect(() => {
+    let active = true;
+    void pingSroExtension(500).then(() => {
+      if (active) {
+        setExtInfo(getDetectedExtensionInfo());
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const manualFieldsRef = useRef<Set<MappedAutoField>>(new Set());
   const autoFilledFieldsRef = useRef<Set<MappedAutoField>>(new Set());
@@ -814,6 +829,48 @@ export const CadastroForm: React.FC<CadastroFormProps> = ({
               )}
             </div>
 
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-medium text-slate-500">Extensão SRO:</span>
+                {extInfo.detected ? (
+                  <span
+                    className={`font-semibold ${
+                      extInfo.version === LATEST_EXTENSION_VERSION
+                        ? 'text-emerald-700'
+                        : 'text-amber-700'
+                    }`}
+                  >
+                    instalada <strong>v{extInfo.version || '?'}</strong>
+                  </span>
+                ) : (
+                  <span className="text-slate-500">
+                    {typeof window !== 'undefined' && window.location.origin === OFFICIAL_APP_ORIGIN
+                      ? 'não detectada'
+                      : 'detecção no link oficial'}
+                  </span>
+                )}
+                <span className="text-slate-400">·</span>
+                <span>
+                  disponível <strong className="text-[#00416B]">v{LATEST_EXTENSION_VERSION}</strong>
+                </span>
+              </div>
+
+              {(!extInfo.detected || extInfo.version !== LATEST_EXTENSION_VERSION) && (
+                <a
+                  href="/extensao-sro-piloto.zip"
+                  download="extensao-sro-piloto.zip"
+                  className="inline-flex items-center gap-1 font-bold text-[#00416B] hover:underline"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>
+                    {extInfo.detected
+                      ? `Atualizar para v${LATEST_EXTENSION_VERSION}`
+                      : `Baixar v${LATEST_EXTENSION_VERSION}`}
+                  </span>
+                </a>
+              )}
+            </div>
+
             {sroStatus.phase !== 'idle' && (
               <div
                 className={`mt-2 p-2.5 rounded-lg border text-xs space-y-2 ${
@@ -873,15 +930,14 @@ export const CadastroForm: React.FC<CadastroFormProps> = ({
                           <ExternalLink className="w-3 h-3" />
                           Abrir SRO Intranet na aba autenticada
                         </a>
-                        {(!getDetectedExtensionInfo().detected ||
-                          getDetectedExtensionInfo().version !== LATEST_EXTENSION_VERSION) && (
+                        {(!extInfo.detected || extInfo.version !== LATEST_EXTENSION_VERSION) && (
                           <a
                             href="/extensao-sro-piloto.zip"
                             download="extensao-sro-piloto.zip"
                             className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#00416B] text-white text-[11px] font-bold hover:bg-[#002D56]"
                           >
                             <Download className="w-3 h-3 text-yellow-300" />
-                            {getDetectedExtensionInfo().detected
+                            {extInfo.detected
                               ? `Atualizar Extensão SRO (v${LATEST_EXTENSION_VERSION} .zip)`
                               : `Baixar Extensão SRO (v${LATEST_EXTENSION_VERSION} .zip)`}
                           </a>
@@ -896,8 +952,7 @@ export const CadastroForm: React.FC<CadastroFormProps> = ({
                         Agente local
                       </button>
                     </div>
-                    {(!getDetectedExtensionInfo().detected ||
-                      getDetectedExtensionInfo().version !== LATEST_EXTENSION_VERSION) && (
+                    {(!extInfo.detected || extInfo.version !== LATEST_EXTENSION_VERSION) && (
                       <p className="text-[11px] text-slate-700">
                         Para consulta automática atualizada nesta estação: baixe o <strong>.zip (v{LATEST_EXTENSION_VERSION})</strong> acima, extraia substituindo a pasta antiga e carregue/recarregue em <code>edge://extensions</code> ou <code>chrome://extensions</code> (Modo do desenvolvedor → Carregar sem compactação / Recarregar).
                       </p>
